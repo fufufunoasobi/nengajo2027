@@ -11,7 +11,6 @@
   #ground,#ground2,#ground3{position:fixed;left:0;top:0;width:595px;height:595px;transform-origin:0 0;pointer-events:none;visibility:hidden;z-index:1}
   #ground img,#ground2 img,#ground3 img{width:100%;height:100%;display:block}
   #stage{position:fixed;left:0;top:0;width:720px;height:1018px;transform-origin:0 0;pointer-events:none;visibility:hidden;z-index:2}
-  #bush{position:absolute;left:255px;top:948px;width:275px;height:120px;transform-origin:0 70px;pointer-events:none;opacity:0;object-fit:fill}
   #stage video,#stage canvas{width:100%;height:100%;display:block}
   #force{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:6;border:0;border-radius:20px;padding:10px 18px;font-size:13px;background:rgba(255,255,255,.85)}
   #guide{position:fixed;left:50%;top:55%;width:46vmin;height:46vmin;transform:translate(-50%,-50%);border:3px dashed rgba(255,255,255,.85);border-radius:14px;z-index:4;pointer-events:none}
@@ -105,7 +104,9 @@ function startAnim(){
     v.muted=true; v.loop=true; v.autoplay=true; v.playsInline=true; v.setAttribute('playsinline',''); v.setAttribute('muted','');
     v.src='hitsuji.webm'; stage.appendChild(v); v.play().catch(e=>{mediaErr='play '+e.name;});
   }
-  { const fr=document.createElement('img'); fr.id='bush'; fr.src='fringe.png'; fr.alt=''; stage.appendChild(fr); }   // 羊が出てくるところに、草むらを置いて下端をかくす
+  { const m=stage.firstChild; if(m){ edgeSh=-1; const mi='linear-gradient(#000,#000), url(edge.png)';
+      m.style.webkitMaskImage=m.style.maskImage=mi; m.style.webkitMaskSize=m.style.maskSize='100% calc(100% - 60px), 100% 120px';
+      m.style.webkitMaskPosition=m.style.maskPosition='top, left bottom 0px'; m.style.webkitMaskRepeat=m.style.maskRepeat='no-repeat, no-repeat'; } }
   stage.style.visibility='visible'; ground.style.visibility=ground2.style.visibility=ground3.style.visibility='visible'; popStart=performance.now();
   playing=true; note.hidden=true; force.hidden=true; guide.hidden=true; hint.hidden=true; bgmStart(true);
 }
@@ -186,11 +187,11 @@ function tick(t){
       ground2.style.transform=css3(mul(H,mul(Tl,mul(Tg2,mul(R2,mul(S2,Tn))))));
     }
     const at=animTime();
-    { const fr=document.getElementById('bush'); if(fr&&at!==null){
-        // 画面の下端(まっすぐな境界)を、でこぼこの草でかくす: はじめ(羊が出てくる間)と、雲がおちる前から最後まで
-        const pin=Math.min(1,(performance.now()-popStart)/500), ein=1-Math.pow(1-pin,3);
-        const out=Math.min(1,Math.max(0,(at-3.2)/0.9)), back=Math.min(1,Math.max(0,(at-22.6)/0.8)), v=Math.max(1-out*out*(3-2*out), back*back*(3-2*back));
-        fr.style.opacity=v>0.02?'1':'0'; fr.style.transform='scaleY('+(0.15+0.85*ein)*Math.max(0.01,v)+')'; } }
+    { const m=stage.firstChild; if(m&&at!==null){
+        // 映像の下端のまっすぐな境目を、とがった葉のようなギザギザにする(羊が出てくる間と、雲が落ちるとき)
+        const out=Math.min(1,Math.max(0,(at-3.0)/0.8)), back=Math.min(1,Math.max(0,(at-22.6)/0.4)), v=Math.max(1-out*out*(3-2*out),back);
+        const sh=Math.round((1-v)*28);        // 0=ギザギザあり、28=画面の下へ逃がして見えなくする
+        if(sh!==edgeSh){ edgeSh=sh; m.style.webkitMaskPosition=m.style.maskPosition='top, left bottom '+(-sh)+'px'; } } }
     if(at!==null){
       if(!winFired&&at>=WIN_AT&&at<WIN_AT+1.5){ winFired=true; SFX.play('win',WIN_SOUND-1); bgm.volume=0.18; setTimeout(()=>{ bgm.volume=0.45; },4500); }
       if(!landFired&&at>=LAND_AT&&at<LAND_AT+1.0){ landFired=true; SFX.loadBuf('crash','crash.mp3'); SFX.playBuf('crash',1.3); }
@@ -389,7 +390,7 @@ async function scan(){
     if(lastKind==='枠+'){ lastRefAt=now; nRef++; } else if(lastKind==='枠'){ nRough++; }
     if(P&&lastKind==='枠'&&now-lastRefAt<800){ P=null; nSkip++; }          // 精度の低い結果は、直前に精度の高い結果があれば使わない
     scanMs=scanMs*0.9+(performance.now()-t0)*0.1;
-    if(DEBUG) dbg.textContent='v20 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
+    if(DEBUG) dbg.textContent='v21 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
