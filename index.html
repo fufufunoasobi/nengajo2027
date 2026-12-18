@@ -195,7 +195,7 @@ requestAnimationFrame(tick);
 
 
 const cv=document.createElement('canvas'), cx=cv.getContext('2d',{willReadFrequently:true});
-let lastMatch=0, hintC=null, nScan=0, bd=null, busy=false, lastKind='', lastFrameAt=-1e9;
+let jumpCnt=0, lastMatch=0, hintC=null, nScan=0, bd=null, busy=false, lastKind='', lastFrameAt=-1e9;
 try{ if('BarcodeDetector' in window) bd=new BarcodeDetector({formats:['qr_code']}); }catch(e){}
 
 // ---- マーカー絵柄（枠の内側）との照合: 似た四角に反応しないようにする ----
@@ -227,7 +227,7 @@ const MATCH_MIN=0.33;
 // ---- 黒い太枠マーカー検出（QRの読み取りは不要） ----
 function findFrame(img,w,h,hint){
   const px=img.data, N=w*h, g=new Uint8Array(N);
-  for(let i=0;i<N;i++) g[i]=px[4*i+2];      // 青チャンネルを使う（黒・えんじ・濃い黄色のどれも暗く写る）
+  for(let i=0;i<N;i++) g[i]=(px[4*i]*77+px[4*i+1]*150+px[4*i+2]*29)>>8;
   const W1=w+1, I=new Int32Array(W1*(h+1));
   for(let y=0;y<h;y++){ let row=0; for(let x=0;x<w;x++){ row+=g[y*w+x]; I[(y+1)*W1+x+1]=I[y*W1+x+1]+row; } }
   const r=Math.max(8,(w/10)|0), bin=new Uint8Array(N);
@@ -290,7 +290,7 @@ const fcv=document.createElement('canvas'), fcx=fcv.getContext('2d',{willReadFre
 function refineQuad(C,d,vw,vh){
   const gray=(x,y)=>{ if(x<0||y<0||x>=vw-2||y>=vh-2) return null;
     const x0=x|0,y0=y|0,fx=x-x0,fy=y-y0,i=(y0*vw+x0)*4, o=vw*4;
-    const g=(k)=>d[k+2];
+    const g=(k)=>(d[k]*77+d[k+1]*150+d[k+2]*29)/256;
     return (g(i)*(1-fx)+g(i+4)*fx)*(1-fy)+(g(i+o)*(1-fx)+g(i+o+4)*fx)*fy; };
   const cxm=(C[0].x+C[1].x+C[2].x+C[3].x)/4, cym=(C[0].y+C[1].y+C[2].y+C[3].y)/4;
   let side=0; for(let i=0;i<4;i++) side+=Math.hypot(C[(i+1)%4].x-C[i].x,C[(i+1)%4].y-C[i].y); side/=4;
@@ -346,7 +346,6 @@ async function detect(vw,vh){
   cv.width=Math.round(vw*sc); cv.height=Math.round(vh*sc);
   cx.imageSmoothingEnabled=true; cx.drawImage(cam,0,0,cv.width,cv.height);
   const d=cx.getImageData(0,0,cv.width,cv.height);
-  for(let i=0;i<d.data.length;i+=4){ const b=d.data[i+2]; d.data[i]=d.data[i+1]=b; }
   const r=jsQR(d.data,cv.width,cv.height,{inversionAttempts:mode===2?'attemptBoth':'dontInvert'});
   if(!r||!/2027fufufu|nengajo2027/.test(r.data||'')) return null;
   const L=r.location;
@@ -373,10 +372,15 @@ async function scan(){
     const now=performance.now();
     if(P&&lastKind==='QR'&&now-lastFrameAt<1500) P=null;       // 枠を追えている間は、あらいQR位置は使わない
     if(P&&lastKind!=='QR') lastFrameAt=now;
-    if(DEBUG) dbg.textContent='v13 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms'+mediaInfo();
+    if(DEBUG) dbg.textContent='v14 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms'+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
+      { // 追跡中に、離れた別の四角が見えても、すぐには乗りかえない（3回つづけて見えたら移る）
+        const cur=Ctgt||Ccur; if(playing&&cur&&now-lastSeen<2500){
+          const m1={x:(S[0].x+S[2].x)/2,y:(S[0].y+S[2].y)/2}, m0={x:(cur[0].x+cur[2].x)/2,y:(cur[0].y+cur[2].y)/2}, sd0=Math.hypot(cur[1].x-cur[0].x,cur[1].y-cur[0].y);
+          if(Math.hypot(m1.x-m0.x,m1.y-m0.y)>Math.max(0.9*sd0,40)){ if(++jumpCnt<4) return; } else jumpCnt=0;
+        } else jumpCnt=0; }
       if(!Ccur||now-lastSeen>2500){ Ccur=S.map(p=>({x:p.x,y:p.y})); filt.forEach(f=>f.reset()); }
       Ctgt=S.map((p,i)=>({x:filt[i*2].f(p.x,now),y:filt[i*2+1].f(p.y,now)}));
       if(!playing||now-lastSeen>4000){ startAnim(); }
