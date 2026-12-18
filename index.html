@@ -138,9 +138,9 @@ function tapSpin(now){
   const base=sp.on?sp.to:Math.round(sp.a/360)*360;
   sp.from=sp.a; sp.to=base+720; sp.t0=now; sp.on=true;
 }
-let muted=true;   // 最初は音なし。右下のボタンで音を出す
+let autoOn=false, muted=true;   // 最初は音なし。右下のボタンで音を出す
 function applyMute(){ SFX.setMuted(muted); bgm.muted=muted; document.getElementById('mOn').style.display=muted?'none':''; document.getElementById('mOff').style.display=muted?'':'none'; document.getElementById('mute').classList.toggle('off',muted); }
-document.getElementById('mute').addEventListener('click',e=>{ e.stopPropagation(); muted=!muted; applyMute(); unlockAudio(); });
+document.getElementById('mute').addEventListener('click',e=>{ e.stopPropagation(); autoOn=true; muted=!muted; applyMute(); unlockAudio(); });
 applyMute();
 function unlockAudio(){ SFX.unlock(); SFX.loadBuf('crash','crash.mp3'); bgmStart(false); }
 addEventListener('touchend',unlockAudio,{passive:true}); addEventListener('click',unlockAudio);
@@ -148,6 +148,7 @@ addEventListener('pointerup',e=>{
   if(e.target.closest&&e.target.closest('button')) return;
   unlockAudio();
   if(!playing) return;
+  if(!autoOn){ autoOn=true; if(muted){ muted=false; applyMute(); bgmStart(false); } }   // 最初の1回だけ、タップで音をオンにする
   tapSpin(performance.now()); SFX.play('spin',SPIN_SOUND-1);
 });
 
@@ -381,7 +382,7 @@ async function scan(){
     if(lastKind==='枠+'){ lastRefAt=now; nRef++; } else if(lastKind==='枠'){ nRough++; }
     if(P&&lastKind==='枠'&&now-lastRefAt<800){ P=null; nSkip++; }          // 精度の低い結果は、直前に精度の高い結果があれば使わない
     scanMs=scanMs*0.9+(performance.now()-t0)*0.1;
-    if(DEBUG) dbg.textContent='v16 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
+    if(DEBUG) dbg.textContent='v17 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
