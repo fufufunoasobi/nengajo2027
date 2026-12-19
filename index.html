@@ -67,7 +67,7 @@ const bgm=new Audio('bgm.mp3'); bgm.loop=true; bgm.volume=0.45; bgm.preload='aut
 let playing=false, lastSeen=0, Ccur=null, Ctgt=null, fixedMode=false, popStart=0;
 let gifBuf=null, mediaErr='', player=null, winFired=false;
 
-function preload(){ if(useGif) fetch('hitsuji.gif?v=24').then(r=>r.arrayBuffer()).then(b=>{gifBuf=b;}).catch(e=>{mediaErr='load:'+e.message;}); }
+function preload(){ if(useGif) fetch('hitsuji.gif?v=25').then(r=>r.arrayBuffer()).then(b=>{gifBuf=b;}).catch(e=>{mediaErr='load:'+e.message;}); }
 
 // iPhone用: GIFを自前でコマ送り再生（「アニメ画像の自動再生」設定や低電力モードの影響を受けない）
 function makeGifPlayer(buf){
@@ -102,7 +102,7 @@ function startAnim(){
   } else {
     const v=document.createElement('video'); v.onerror=()=>{mediaErr='video err '+(v.error&&v.error.code);};
     v.muted=true; v.loop=true; v.autoplay=true; v.playsInline=true; v.setAttribute('playsinline',''); v.setAttribute('muted','');
-    v.src='hitsuji.webm?v=24'; stage.appendChild(v); v.play().catch(e=>{mediaErr='play '+e.name;});
+    v.src='hitsuji.webm?v=25'; stage.appendChild(v); v.play().catch(e=>{mediaErr='play '+e.name;});
   }
   { const m=stage.firstChild; if(m){ edgeSh=-1; const mi='linear-gradient(#000,#000), url(edge.png)';
       m.style.webkitMaskImage=m.style.maskImage=mi; m.style.webkitMaskSize=m.style.maskSize='100% calc(100% - 60px), 100% 120px';
@@ -432,7 +432,7 @@ async function scan(){
     if(lastKind==='枠+'){ lastRefAt=now; nRef++; } else if(lastKind==='枠'){ nRough++; }
     if(P&&lastKind==='枠'&&now-lastRefAt<800){ P=null; nSkip++; }          // 精度の低い結果は、直前に精度の高い結果があれば使わない
     scanMs=scanMs*0.9+(performance.now()-t0)*0.1;
-    if(DEBUG) dbg.textContent='v24 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
+    if(DEBUG) dbg.textContent='v25 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
