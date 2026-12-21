@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#05060a">
+<title>ハンドビームAR</title>
+<style>
+  *{box-sizing:border-box}
+  [hidden]{display:none !important}
+  html,body{margin:0;height:100%;background:#05060a;color:#f4f7ff;overflow:hidden;font-family:"Hiragino Sans","Noto Sans JP","Yu Gothic",sans-serif;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+  #cam{position:fixed;width:2px;height:2px;opacity:.01;left:0;top:0;pointer-events:none}
+  #gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+  button{font:inherit;color:inherit;cursor:pointer;touch-action:manipulation}
+  button:focus-visible{outline:3px solid #7fd8ff;outline-offset:3px}
+
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;overflow:auto;
+    padding:calc(24px + env(safe-area-inset-top)) 24px calc(28px + env(safe-area-inset-bottom))}
+  #start>div{width:100%;max-width:440px;margin:auto auto 0}
+  h1{font-size:clamp(38px,12vw,60px);line-height:1.05;font-weight:900;margin:0 0 14px;letter-spacing:-.02em}
+  #start p{margin:0 0 20px;font-size:15px;line-height:1.7;color:#c9d3e8}
+  .go{display:block;width:100%;min-height:58px;border-radius:14px;border:2px solid #f4f7ff;font-weight:800;font-size:17px;margin-top:12px;background:rgba(5,6,10,.55)}
+  .go.main{background:#f4f7ff;color:#05060a}
+  .go:disabled{opacity:.45}
+  #start small{display:block;margin-top:16px;font-size:12px;line-height:1.7;color:#a3aec6}
+  #err{margin-top:14px;padding:12px 14px;border-radius:10px;background:#5a1220;font-size:14px;line-height:1.6}
+
+  #top{position:fixed;right:calc(12px + env(safe-area-inset-right));top:calc(12px + env(safe-area-inset-top));display:flex;gap:10px}
+  #top button{height:46px;padding:0 15px;border-radius:23px;border:0;background:rgba(5,6,10,.62);font-size:14px;font-weight:700}
+  #msg{position:fixed;left:0;right:0;top:calc(74px + env(safe-area-inset-top));text-align:center;pointer-events:none;padding:0 20px}
+  #msg span{display:inline-block;background:rgba(5,6,10,.62);border-radius:10px;padding:9px 14px;font-size:14px;line-height:1.5}
+  #poses{position:fixed;left:0;right:0;bottom:calc(12px + env(safe-area-inset-bottom));display:flex;justify-content:center;gap:6px;padding:0 8px;pointer-events:none}
+  .pose{flex:1 1 0;max-width:112px;background:rgba(5,6,10,.6);border-radius:12px;padding:8px 2px 9px;text-align:center;border:2px solid transparent;transition:border-color .12s,background .12s}
+  .pose b{display:block;font-size:22px;line-height:1.25;font-weight:400;white-space:nowrap}
+  .pose i{display:block;font-style:normal;font-size:11px;font-weight:700;margin-top:3px;white-space:nowrap}
+  .pose.on{border-color:var(--c);background:rgba(5,6,10,.85)}
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="gl"></canvas>
+
+<div id="hud" hidden>
+  <div id="top"><button id="flip">カメラ切替</button><button id="snd">音 オン</button></div>
+  <div id="msg"><span id="msgT"></span></div>
+  <div id="poses">
+    <div class="pose" data-p="laser" style="--c:#ff4a4a"><b>☝️</b><i>レーザー</i></div>
+    <div class="pose" data-p="twin" style="--c:#4dff8a"><b>✌️</b><i>ツイン</i></div>
+    <div class="pose" data-p="bolt" style="--c:#c08bff"><b>🤘</b><i>電撃</i></div>
+    <div class="pose" data-p="shot" style="--c:#ffb03a"><b>✊→🖐</b><i>気弾</i></div>
+    <div class="pose" data-p="wave" style="--c:#4ac8ff"><b>🖐🖐</b><i>両手で波動</i></div>
+  </div>
+</div>
+
+<div id="start"><div>
+  <h1>手から、<br>ビーム。</h1>
+  <p>カメラに手を映して、決まった形にすると技が出ます。</p>
+  <button class="go main" id="goFront">自分を映す（インカメラ）</button>
+  <button class="go" id="goBack">前を映す（外カメラ）</button>
+  <div id="err" hidden></div>
+  <small id="load">手の認識データを読み込み中…</small>
+  <small>映像はこの端末の中だけで処理され、送信も保存もされません。強い光の演出があります。</small>
+</div></div>
+
+<script type="module">
+// ===== 調整用の数字 =====
+const CFG = {
+  laserWidth: 0.10,     // レーザーの太さ（手の大きさに対する割合）
+  shotCharge: 0.9,      // ✊ 気弾がたまる秒数
+  waveCharge: 1.5,      // 🖐🖐 波動がたまる秒数
+  waveAutoFire: 0.9,    // 満タンのあと自動で発射するまでの秒数
+  dark: 0.5,            // 技を出している時の背景の暗さ 0〜1
+  shake: 1,             // 画面のゆれ 0〜1
+};
+const COL = { laser:[1,.10,.08], twin:[.08,1,.30], bolt:[.58,.28,1], shot:[1,.45,.08], wave:[.10,.55,1] };
+const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
+const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
+
+const $ = id => document.getElementById(id);
+const cam = $('cam'), cvs = $('gl');
+const clamp = (v,a,b) => Math.max(a, Math.min(b, v)), rnd = (a,b) => a + Math.random()*(b-a);
+const V = {
+  sub:(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]], add:(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],
+  dot:(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2], len:a=>Math.hypot(a[0],a[1],a[2]),
+  cross:(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],
+  norm:a=>{ const l=Math.hypot(a[0],a[1],a[2])||1; return [a[0]/l,a[1]/l,a[2]/l]; },
+};
+
+// ===== 描画（WebGL） =====
+const NB=6, NO=8, NS=4, NP=420;
+const gl = cvs.getContext('webgl',{alpha:false,antialias:false,powerPreference:'high-performance'});
+const FS = `
+precision highp float;
+uniform vec2 uR; uniform float uT,uDim,uFlash,uHas; uniform vec4 uMap; uniform vec2 uShake; uniform sampler2D uV;
+uniform int uNB,uNO,uNS;
+uniform vec4 uBA[${NB}],uBB[${NB}],uBC[${NB}],uO[${NO}],uOC[${NO}],uS[${NS}];
+float hash(vec2 p){ p=fract(p*vec2(123.34,456.21)); p+=dot(p,p+45.32); return fract(p.x*p.y); }
+float noise(vec2 p){ vec2 i=floor(p),f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y); }
+void main(){
+  vec2 p=vec2(gl_FragCoord.x,uR.y-gl_FragCoord.y)+uShake;
+  float R=max(uR.x,uR.y);
+  vec2 q=p; vec3 fx=vec3(0.), light=vec3(0.);
+  // 気弾・波動の玉
+  for(int i=0;i<${NO};i++){ if(i>=uNO) break;
+    vec4 o=uO[i]; vec4 c=uOC[i]; vec2 dv=p-o.xy; float L=length(dv)+.001, d=L/o.z;
+    light+=c.rgb*o.w*exp(-L/(R*.16+o.z*1.5));
+    if(d>7.) continue;
+    vec2 dir=dv/L;
+    q-=dir*o.z*.28*o.w*exp(-(d-1.1)*(d-1.1)*3.);
+    float a=atan(dir.y,dir.x);
+    float z=sqrt(max(0.,1.-d*d));
+    vec2 sp=dv/o.z/(z*.7+.5);
+    float cs=cos(uT*2.6+c.a),sn=sin(uT*2.6+c.a); sp=mat2(cs,-sn,sn,cs)*sp;
+    float n=noise(sp*3.+c.a)*.6+noise(sp*7.-uT*3.)*.4;
+    float body=smoothstep(1.05,.55,d+(n-.5)*.35);
+    float core=smoothstep(.75,.05,d);
+    float ray=pow(noise(vec2(a*3.8197+c.a,uT*5.)),3.)*exp(-d*.8)*2.2;
+    fx+=o.w*(c.rgb*(body*(.7+n*1.6)+exp(-d*1.15)*1.5+ray)+vec3(1.)*core*1.7);
+  }
+  // 衝撃波（背景をゆがませる）
+  for(int i=0;i<${NS};i++){ if(i>=uNS) break;
+    vec4 s=uS[i]; vec2 dv=p-s.xy; float L=length(dv)+.001, e=(L-s.z)/(R*.03);
+    float g=exp(-e*e); q-=dv/L*g*s.w*R*.035; fx+=vec3(.75,.88,1.)*g*s.w*.35;
+  }
+  // ビームと電撃
+  for(int i=0;i<${NB};i++){ if(i>=uNB) break;
+    vec4 A=uBA[i],B=uBB[i],c=uBC[i]; vec2 pa=p-A.xy, ba=A.zw-A.xy; float len=length(ba)+.001;
+    float raw=dot(pa,ba)/(len*len), h=clamp(raw,0.,1.); float w=mix(B.x,B.y,h);
+    float d=length(pa-ba*h), perp=(ba.x*pa.y-ba.y*pa.x)/len, al=raw*len;
+    light+=c.rgb*B.z*exp(-d/(R*.09+w*2.))*.8;
+    if(B.w<.5){
+      if(d>w*16.) continue;
+      float k=d/w;
+      float n=noise(vec2(al/(w*3.)-uT*22.,perp/w*1.3+c.a));
+      float core=smoothstep(.8,.15,k+(n-.5)*.3);
+      fx+=B.z*(vec3(1.)*core*1.8+c.rgb*(exp(-k*.55)*(1.7+n*1.)+exp(-k*.2)*.32));
+    }else{
+      if(d>w*40.) continue;
+      float st=floor(uT*18.), env=sqrt(max(0.,h*(1.-h)*4.));
+      for(int j=0;j<3;j++){ float fj=float(j);
+        float o=(noise(vec2(al/(w*9.)+fj*17.,st+c.a+fj*9.))-.5)*w*17.+(noise(vec2(al/(w*2.6)+fj*5.,st*1.7+c.a))-.5)*w*6.;
+        float dd=length(vec2(perp-o*env,(raw-h)*len));
+        float s=w*(j==0?1.:.45);
+        fx+=B.z*(vec3(1.)*smoothstep(s,s*.2,dd)*1.6+c.rgb*s*1.5/(dd+s)*exp(-dd/(w*9.)));
+      }
+    }
+  }
+  vec3 v=vec3(.02,.024,.04);
+  if(uHas>.5){ vec2 uv=clamp((q/uR)*uMap.xy+uMap.zw,0.001,.999); v=texture2D(uV,uv).rgb; }
+  vec3 lit=v*(1.-uDim)+v*min(light,vec3(1.6))*1.1;
+  fx=1.-exp(-fx*1.25);
+  vec3 c=1.-(1.-clamp(lit,0.,1.))*(1.-fx);
+  gl_FragColor=vec4(mix(c,vec3(1.),uFlash),1.);
+}`;
+function program(vs,fs){
+  const p=gl.createProgram();
+  for(const [t,s] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]){ const o=gl.createShader(t); gl.shaderSource(o,s); gl.compileShader(o);
+    if(!gl.getShaderParameter(o,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); gl.attachShader(p,o); }
+  gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u={}; return {p,u:n=>u[n]!==undefined?u[n]:(u[n]=gl.getUniformLocation(p,n))};
+}
+const P1=program('attribute vec2 a;void main(){gl_Position=vec4(a,0.,1.);}',FS);
+const P2=program('attribute vec4 a;attribute vec4 c;uniform vec2 uR;varying vec4 k;void main(){k=c;gl_Position=vec4(a.x/uR.x*2.-1.,1.-a.y/uR.y*2.,0.,1.);gl_PointSize=a.z;}',
+  'precision mediump float;varying vec4 k;void main(){float d=length(gl_PointCoord-.5)*2.;float g=max(0.,1.-d);gl_FragColor=vec4((k.rgb*g+vec3(1.)*pow(g,4.))*k.a*g,1.);}');
+const quad=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,quad); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,3,-1,-1,3]),gl.STATIC_DRAW);
+const pbuf=gl.createBuffer(), pdata=new Float32Array(NP*8);
+const tex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,tex);
+for(const [k,v] of [[gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE],[gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE],[gl.TEXTURE_MIN_FILTER,gl.LINEAR],[gl.TEXTURE_MAG_FILTER,gl.LINEAR]]) gl.texParameteri(gl.TEXTURE_2D,k,v);
+
+let W=1,H=1,quality=1,slow=0;
+function resize(){
+  const s=Math.min(devicePixelRatio||1, 1180/Math.max(innerWidth,innerHeight), 1.5)*quality;
+  W=cvs.width=Math.max(2,Math.round(innerWidth*s)); H=cvs.height=Math.max(2,Math.round(innerHeight*s)); gl.viewport(0,0,W,H);
+}
+addEventListener('resize',resize); resize();
+
+// ===== 音（すべて合成） =====
+const S=(()=>{
+  let c=null,out,nb,on=true,hum,zap,chg,chgO;
+  function init(){
+    if(c){ c.resume(); return; }
+    const AC=window.AudioContext||window.webkitAudioContext; if(!AC) return;
+    c=new AC(); c.resume(); out=c.createGain(); const cp=c.createDynamicsCompressor(); cp.threshold.value=-14; cp.ratio.value=8; out.connect(cp); cp.connect(c.destination); out.gain.value=on?.8:0;
+    nb=c.createBuffer(1,c.sampleRate*2,c.sampleRate); const d=nb.getChannelData(0); for(let i=0;i<d.length;i++) d[i]=Math.random()*2-1;
+    const loop=()=>{ const s=c.createBufferSource(); s.buffer=nb; s.loop=true; s.start(); return s; };
+    const osc=(t,f)=>{ const o=c.createOscillator(); o.type=t; o.frequency.value=f; o.start(); return o; };
+    const gain=(v,to)=>{ const g=c.createGain(); g.gain.value=v; g.connect(to); return g; };
+    const filt=(t,f,q,to)=>{ const b=c.createBiquadFilter(); b.type=t; b.frequency.value=f; b.Q.value=q; b.connect(to); return b; };
+    hum=gain(0,out); { const lp=filt('lowpass',1500,4,hum); osc('sawtooth',98).connect(lp); osc('sawtooth',147.6).connect(lp); osc('square',394).connect(gain(.12,lp));
+      const l=osc('sine',23), lg=gain(500,lp.frequency); l.connect(lg); loop().connect(filt('bandpass',3800,1.2,gain(.35,hum))); }
+    zap=gain(0,out); { const am=gain(.5,zap); const l=osc('square',31); l.connect(gain(.5,am.gain)); loop().connect(filt('highpass',2200,1,am)); osc('sawtooth',61).connect(gain(.5,am)); }
+    chg=gain(0,out); chgO=[osc('sawtooth',80),osc('sine',160)]; const lp=filt('lowpass',900,5,chg); chgO[0].connect(lp); chgO[1].connect(gain(.8,chg));
+  }
+  const set=(g,v)=>{ if(c&&g) g.gain.setTargetAtTime(v,c.currentTime,.035); };
+  return { init,
+    toggle(){ on=!on; if(c) out.gain.setTargetAtTime(on?.8:0,c.currentTime,.02); return on; },
+    levels(h,z,ch){ if(!c) return; set(hum,h*.22); set(zap,z*.28); set(chg,ch>0?.05+ch*.13:0); if(ch>0){ chgO[0].frequency.setTargetAtTime(70+ch*210,c.currentTime,.05); chgO[1].frequency.setTargetAtTime(150+ch*700,c.currentTime,.05); } },
+    quiet(){ this.levels(0,0,0); },
+    boom(v){ if(!c) return; const t=c.currentTime, g=c.createGain(), o=c.createOscillator(), og=c.createGain(), s=c.createBufferSource(), f=c.createBiquadFilter();
+      s.buffer=nb; f.type='lowpass'; f.frequency.setValueAtTime(5000,t); f.frequency.exponentialRampToValueAtTime(120,t+.9); g.gain.setValueAtTime(v,t); g.gain.exponentialRampToValueAtTime(.001,t+1.1); s.connect(f); f.connect(g); g.connect(out); s.start(t,Math.random()); s.stop(t+1.2);
+      o.frequency.setValueAtTime(150,t); o.frequency.exponentialRampToValueAtTime(32,t+.6); og.gain.setValueAtTime(v*1.1,t); og.gain.exponentialRampToValueAtTime(.001,t+.9); o.connect(og); og.connect(out); o.start(t); o.stop(t+1); },
+    fire(v){ if(!c) return; const t=c.currentTime, o=c.createOscillator(), g=c.createGain(), s=c.createBufferSource(), f=c.createBiquadFilter(), sg=c.createGain();
+      o.type='sawtooth'; o.frequency.setValueAtTime(900,t); o.frequency.exponentialRampToValueAtTime(70,t+.45); g.gain.setValueAtTime(v*.4,t); g.gain.exponentialRampToValueAtTime(.001,t+.5); o.connect(g); g.connect(out); o.start(t); o.stop(t+.55);
+      s.buffer=nb; f.type='bandpass'; f.Q.value=.8; f.frequency.setValueAtTime(600,t); f.frequency.exponentialRampToValueAtTime(4500,t+.35); sg.gain.setValueAtTime(v,t); sg.gain.exponentialRampToValueAtTime(.001,t+.7); s.connect(f); f.connect(sg); sg.connect(out); s.start(t,Math.random()); s.stop(t+.75); },
+  };
+})();
+
+// ===== 手の読み取り =====
+let lmk=null, facing='user', running=false, lastVT=-1, map=[1,1,0,0], hands=[], hid=0, detT=0, gap=60;   // gap: 認識の間隔(ミリ秒)。遅い端末では判定の待ち時間をのばす
+async function loadModel(){
+  const { FilesetResolver, HandLandmarker } = await import(MP+'/vision_bundle.mjs');
+  const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
+  const mk=d=>HandLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numHands:2,minHandDetectionConfidence:.5,minHandPresenceConfidence:.5,minTrackingConfidence:.5});
+  if(new URLSearchParams(location.search).has('cpu')) return mk('CPU');
+  try{ return await mk('GPU'); }catch(e){ return await mk('CPU'); }
+}
+// 指が伸びているか: 付け根側の骨と先端側の骨の向きがそろっていれば伸びている
+function bend(w,m){ return V.dot(V.norm(V.sub(w[m+1],w[m])),V.norm(V.sub(w[m+3],w[m+1]))); }
+function classify(w){
+  const f=[5,9,13,17].map(m=>bend(w,m)), up=f.map(v=>v>.72), dn=f.map(v=>v<.6);
+  if(up[0]&&up[1]&&up[2]&&up[3]) return 'open';
+  if(up[0]&&dn[1]&&dn[2]&&dn[3]) return 'point';
+  if(up[0]&&up[1]&&dn[2]&&dn[3]) return 'peace';
+  if(up[0]&&dn[1]&&dn[2]&&up[3]) return 'rock';
+  if(dn[0]&&dn[1]&&dn[2]&&dn[3]) return 'fist';
+  return 'none';
+}
+function videoMap(){
+  const vw=cam.videoWidth,vh=cam.videoHeight; if(!vw) return;
+  const k=Math.max(W/vw,H/vh), sx=W/(vw*k), sy=H/(vh*k), ox=(1-sx)/2, oy=(1-sy)/2;
+  map = facing==='user' ? [-sx,sy,1-ox,oy] : [sx,sy,ox,oy];      // インカメラは鏡のように左右反転
+}
+const toScr=l=>[(l.x-map[2])/map[0]*W,(l.y-map[3])/map[1]*H];
+function readHands(res,now){
+  if(detT) gap+=(clamp(now-detT,10,600)-gap)*.2; detT=now;
+  const mir=facing==='user'?-1:1, seen=[];
+  (res.landmarks||[]).forEach((lm,i)=>{
+    const s=lm.map(toScr), raw=res.worldLandmarks[i].map(q=>[q.x,q.y,q.z]);
+    const hd=((res.handedness||res.handednesses)[i]||[{}])[0].categoryName;
+    let n=V.norm(V.cross(V.sub(raw[5],raw[0]),V.sub(raw[17],raw[0]))); if(hd==='Left') n=n.map(v=>-v);   // 手のひらが向いている方向
+    const w=raw.map(q=>[q[0]*mir,q[1],q[2]]); n[0]*=mir;
+    const D=(a,b)=>Math.hypot(s[a][0]-s[b][0],s[a][1]-s[b][1]);
+    const o={s,w,n,hd,size:Math.max(D(0,9),D(5,17)*1.25,D(0,5),4),
+      c:[(s[0][0]+s[5][0]+s[17][0]+s[9][0])/4,(s[0][1]+s[5][1]+s[17][1]+s[9][1])/4],
+      dir:V.norm(V.sub(w[8],w[5])), fdir:V.norm(V.sub(w[12],w[0])), raw:classify(w)};
+    if(!seen.some(q=>Math.hypot(q.c[0]-o.c[0],q.c[1]-o.c[1])<o.size*.3&&Math.hypot(q.s[12][0]-s[12][0],q.s[12][1]-s[12][1])<o.size*.4)) seen.push(o);   // 同じ手の二重認識は捨てる
+  });
+  // 前のコマの手と、近いもの同士を結びつける
+  const free=hands.filter(h=>now-h.seen<Math.max(400,gap*3));
+  for(const o of seen){
+    let b=null,bd=1e9; for(const h of free){ const d=Math.hypot(h.t.c[0]-o.c[0],h.t.c[1]-o.c[1]); if(d<bd&&d<o.size*3){ bd=d; b=h; } }
+    if(b) free.splice(free.indexOf(b),1);
+    else { b={id:++hid,pose:'none',cand:'none',candT:now,poseT:now,charge:0,sm:null,beams:[],fired:0,seed:Math.random()*50}; hands.push(b); }
+    b.t=o; b.seen=now;
+    if(o.raw!==b.cand){ b.cand=o.raw; b.candT=now; }
+    if(b.cand!==b.pose&&now-b.candT>(b.cand==='none'?180:80)){ b.prev=b.pose; b.pose=b.cand; b.poseT=now; }
+  }
+}
+
+// ===== 技 =====
+const shots=[], parts=[], shocks=[]; let flash=0, shake=0, dim=0, duo={ch:0,full:0,seen:0,min:0,size:0,c:[0,0],cool:0,d:[0,0,-1]};
+const FOC=()=>Math.max(W,H)*.95;
+// 手の位置 p から、立体の向き d に s だけ進んだ点の、画面上の位置と大きさの倍率
+function proj(p,d,s){ const f=FOC(), k=f/Math.max(f*.1,f+d[2]*s); return [W/2+(p[0]-W/2+d[0]*s)*k, H/2+(p[1]-H/2+d[1]*s)*k, k]; }
+function flat(d){ const z=Math.sign(d[2])*Math.max(0,Math.abs(d[2])-.25)/.75; return V.norm([d[0],d[1],z]); }   // 奥行きの小さなブレは無視
+function beamEnd(p,d){ const f=FOC(); return proj(p,d,d[2]<0?Math.min(f*3,f*.88/-d[2]):f*3); }
+function spark(x,y,vx,vy,size,col,life,to){ if(parts.length<NP) parts.push({x,y,vx,vy,size,col,life,max:life,to}); }
+function burst(x,y,n,v,size,col){ for(let i=0;i<n;i++){ const a=rnd(0,6.283),s=v*rnd(.15,1); spark(x,y,Math.cos(a)*s,Math.sin(a)*s,size*rnd(.4,1.2),col,rnd(.25,.8)); } }
+function gather(x,y,r,col,dt,rate){ let n=rate*dt; while(n>Math.random()){ n--; const a=rnd(0,6.283),R=r*rnd(3,6); spark(x+Math.cos(a)*R,y+Math.sin(a)*R,0,0,r*.35+4,col,.42,[x,y]); } }
+function explode(x,y,power,col){
+  shocks.push({x,y,r:0,t:0,p:power}); if(shocks.length>NS) shocks.shift();
+  burst(x,y,40+60*power|0,Math.max(W,H)*(.4+power*.5),W*.025+8,col); shake=Math.max(shake,power); S.boom(.35+.5*power);
+}
+function fire(p,d,r,col,big){ shots.push({p:[...p],d,s:0,v:FOC()*(big?.75:1),r,col,big,seed:Math.random()*50,t:0}); if(shots.length>4) shots.shift();
+  burst(p[0],p[1],big?60:24,W*.9,W*.02+6,col); shocks.push({x:p[0],y:p[1],r:0,t:0,p:big?.6:.3}); if(shocks.length>NS) shocks.shift(); shake=Math.max(shake,big?.6:.25); S.fire(big?.7:.45); }
+const mixV=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k);
+
+function stepHands(dt,now,beams,orbs,active){
+  hands=hands.filter(h=>now-h.seen<Math.max(500,gap*4));
+  let hum=0,zap=0,ch=0;
+  for(const h of hands){
+    const t=h.t; if(!h.sm) h.sm={tips:[4,8,12,16,20].map(i=>[...t.s[i]]),c:[...t.c],dir:[...t.dir],n:[...t.n],fdir:[...t.fdir],size:t.size};
+    const a=1-Math.exp(-dt/.028), b=1-Math.exp(-dt/.09), m=h.sm;
+    m.tips=m.tips.map((v,i)=>mixV(v,t.s[[4,8,12,16,20][i]],a)); m.c=mixV(m.c,t.c,a); m.size+=(t.size-m.size)*b;
+    m.dir=V.norm(mixV(m.dir,t.dir,b)); m.n=V.norm(mixV(m.n,t.n,b)); m.fdir=V.norm(mixV(m.fdir,t.fdir,b));
+    h.live=now-h.seen<Math.max(220,gap*2.5);
+  }
+  // --- 両手: 近づけてためる → 突き出す・離す・満タンで発射 ---
+  const op=hands.filter(h=>h.live&&(h.pose==='open'||h.pose==='none'||h.pose==='fist')), A=op[0],B=op[1];
+  let both=false, dist=0, size=0;
+  if(A&&B){ dist=Math.hypot(A.sm.c[0]-B.sm.c[0],A.sm.c[1]-B.sm.c[1]); size=(A.sm.size+B.sm.size)/2;
+    const opens=(A.pose==='open')+(B.pose==='open'); both=opens===2||(duo.ch>.05&&opens>=1); }
+  if(now>duo.cool){
+    let go=false;
+    if(both&&dist<size*(duo.ch>0?2.9:2.3)){
+      if(duo.ch===0){ duo.min=dist; duo.size=size; duo.full=0; }
+      duo.min=Math.min(duo.min,dist); duo.size+=(size-duo.size)*(1-Math.exp(-dt/.7));
+      duo.ch=Math.min(1,duo.ch+dt/CFG.waveCharge); duo.seen=now; duo.c=[(A.sm.c[0]+B.sm.c[0])/2,(A.sm.c[1]+B.sm.c[1])/2];
+      const n=V.add(A.sm.n,B.sm.n), fd=V.add(A.sm.fdir,B.sm.fdir);
+      duo.d=flat(V.len(n)>1.0?V.norm(n):V.norm(fd));             // 手のひらの向き。向かい合わせなら指先の向き
+      if(duo.ch>=1) duo.full+=dt;
+      go=duo.full>CFG.waveAutoFire||(duo.ch>.35&&size>duo.size*1.22);
+    }else if(duo.ch>0){
+      if(both&&duo.ch>.35) go=true;                               // 両手をパッと離した
+      else if(now-duo.seen>Math.max(450,gap*3)) duo.ch=0;                         // 手が重なって一瞬見えなくなるのは許す
+    }
+    if(go){ duo.r=(.6+.6*duo.ch)*duo.size; fire(duo.c,duo.d,duo.r,COL.wave,true); duo.ch=0; duo.cool=now+1100; flash=Math.max(flash,.35); }
+  }
+  if(duo.ch>0){
+    const r=duo.size*(.18+.62*duo.ch)*(1+.06*Math.sin(now*.03)); orbs.push([duo.c[0],duo.c[1],r,.5+.5*duo.ch,...COL.wave,3]);
+    gather(duo.c[0],duo.c[1],r,COL.wave,dt,90); ch=Math.max(ch,duo.ch); active.add('wave'); if(duo.ch>=1) shake=Math.max(shake,.18);
+  }
+  const duoBusy=duo.ch>.02||now<duo.cool;
+
+  for(const h of hands){
+    const m=h.sm, p=h.live?h.pose:'none', w=Math.max(3,m.size*CFG.laserWidth), d=flat(m.dir), T=m.tips;
+    const want=[];
+    if(!duoBusy||p!=='open'){
+      if(p==='point') want.push(['laser',T[1],d,w,COL.laser,0]);
+      if(p==='peace') want.push(['twin',T[1],d,w*.75,COL.twin,0],['twin',T[2],d,w*.75,COL.twin,0]);
+      if(p==='rock'){
+        if(!h.j||now-h.jT>130){ h.j=[0,1,2].map(()=>[rnd(-.3,.3),rnd(-.3,.3),rnd(-.15,.15)]); h.jT=now; }
+        want.push(['bolt',T[1],flat(V.norm(V.add(m.dir,h.j[0]))),w*.45,COL.bolt,1],['bolt',T[4],flat(V.norm(V.add(m.dir,h.j[1]))),w*.45,COL.bolt,1]);
+      }
+    }
+    for(let i=0;i<2;i++){
+      const b=h.beams[i]||(h.beams[i]={k:0}), q=want[i];
+      if(q){ if(b.k<.02&&i===0){ S.fire(.16); shake=Math.max(shake,.12); } b.q=q; b.k=Math.min(1,b.k+dt/.1); } else b.k=Math.max(0,b.k-dt/.14);
+      if(b.k<=0||!b.q) continue;
+      const [name,tip,dd,bw,col,st]=b.q, e=beamEnd(tip,dd), fl=b.k*(.92+.08*Math.sin(now*.05+i));
+      beams.push([tip[0],tip[1],e[0],e[1],bw*(.3+.7*b.k),bw*e[2]*(.3+.7*b.k),fl,st,...col,h.seed+i*7]);
+      orbs.push([tip[0],tip[1],bw*(st?1.6:1.5),fl*.8,...col,i]);
+      if(q) active.add(name);
+      if(st) zap=Math.max(zap,b.k); else hum=Math.max(hum,b.k);
+      if(e[2]<.9&&e[0]>0&&e[0]<W&&e[1]>0&&e[1]<H){ orbs.push([e[0],e[1],Math.max(bw*1.6,W*.018),fl,...col,5]); if(Math.random()<dt*50) burst(e[0],e[1],2,W*.5,W*.014+4,col); }
+      if(Math.random()<dt*40){ const u=Math.random()*.5; spark(tip[0]+(e[0]-tip[0])*u,tip[1]+(e[1]-tip[1])*u,rnd(-1,1)*W*.12,rnd(-1,1)*W*.12,bw*.9+3,col,rnd(.2,.5)); }
+    }
+    // --- 片手: グーでためて、パーで発射 ---
+    if(p==='fist'&&!duoBusy){ h.charge=Math.min(1,h.charge+dt/CFG.shotCharge); h.rel=now; }
+    else if(h.charge>0){
+      if(p==='open'&&!duoBusy&&h.charge>.3){ fire(m.c,flat(V.norm(h.t.n)),m.size*(.28+.32*h.charge),COL.shot,false); h.charge=0; active.add('shot'); h.fired=now; }
+      else if(now-h.rel>Math.max(450,gap*4)||duoBusy||(p!=='none'&&p!=='open')) h.charge=0;
+    }
+    if(h.charge>.08){ const r=m.size*(.16+.4*h.charge); orbs.push([m.c[0],m.c[1],r,.35+.6*h.charge,...COL.shot,h.seed]); gather(m.c[0],m.c[1],r,COL.shot,dt,55); ch=Math.max(ch,h.charge); active.add('shot'); }
+    if(now-h.fired<500) active.add('shot');
+  }
+  S.levels(hum,zap,ch);
+}
+function stepShots(dt,beams,orbs,active){
+  for(let i=shots.length-1;i>=0;i--){
+    const b=shots[i]; b.t+=dt; b.v*=1+dt*1.6; b.s+=b.v*dt;
+    const q=proj(b.p,b.d,b.s), r=b.r*q[2], f=FOC();
+    if(b.big){ beams.push([b.p[0],b.p[1],q[0],q[1],b.r*.42,r*.5,Math.min(1,b.t*12),0,...b.col,b.seed]); active.add('wave'); }
+    orbs.push([q[0],q[1],r,1,...b.col,b.seed]);
+    if(Math.random()<dt*90) spark(q[0]+rnd(-r,r),q[1]+rnd(-r,r),rnd(-1,1)*W*.1,rnd(-1,1)*W*.1,r*.3+4,b.col,rnd(.2,.6));
+    const near=b.d[2]<-.2&&q[2]>5.5, far=b.s>f*2.6, off=q[0]<-r*.4||q[0]>W+r*.4||q[1]<-r*.4||q[1]>H+r*.4;
+    if(near||far||off){ shots.splice(i,1);
+      if(near) flash=b.big?.95:.7;
+      explode(clamp(q[0],0,W),clamp(q[1],0,H),b.big?1:far?.4:.55,b.col); if(!near) flash=Math.max(flash,b.big?.4:.15); }
+  }
+}
+function idleDemo(t,beams,orbs,dt){            // スタート画面の背景
+  const u=t*.001, ax=W*.80, ay=H*(.30+.012*Math.sin(u*2)), a=-2.5+Math.sin(u*.5)*.22, L=W+H, w=Math.max(5,W*.014);
+  beams.push([ax,ay,ax+Math.cos(a)*L,ay+Math.sin(a)*L,w,w,1,0,...COL.laser,1]); orbs.push([ax,ay,w*2.4,1,...COL.wave,2]); gather(ax,ay,w*2,COL.wave,dt,25);
+}
+
+let last=0, lastRaw=0, qT=0, msgS=null;
+function say(s){ if(s!==msgS){ msgS=s; $('msgT').textContent=s; $('msg').hidden=!s; } }
+function frame(now){
+  requestAnimationFrame(frame);
+  const dt=Math.min(.05,(now-last)/1000)||.016; last=now;
+  // 重い端末では描画の細かさを自動で下げる
+  if(running&&lmk){ slow+=((now-lastRaw)-slow)*.03; if(slow>34&&quality>.5&&now-qT>2500){ quality=Math.max(.5,quality*.8); qT=now; resize(); } } lastRaw=now;
+  const beams=[],orbs=[],active=new Set(); let has=0;
+  if(running&&cam.readyState>=2){
+    has=1; videoMap(); gl.bindTexture(gl.TEXTURE_2D,tex); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,cam);
+    if(lmk&&cam.currentTime!==lastVT){ lastVT=cam.currentTime; try{ readHands(lmk.detectForVideo(cam,now),now); }catch(e){ console.error(e); } }
+    stepHands(dt,now,beams,orbs,active); stepShots(dt,beams,orbs,active);
+    say(!lmk?'手の認識を準備中…':hands.length?'':'手をカメラに映してください');
+    document.querySelectorAll('.pose').forEach(e=>e.classList.toggle('on',active.has(e.dataset.p)));
+  } else if(!running) idleDemo(now,beams,orbs,dt);
+  else say('カメラを起動中…');
+  flash*=Math.exp(-dt/.16); shake*=Math.exp(-dt/.2); dim+=((beams.length||orbs.length?CFG.dark:0)-dim)*(1-Math.exp(-dt/.12));
+  for(let i=shocks.length-1;i>=0;i--){ const s=shocks[i]; s.t+=dt; s.r=Math.max(W,H)*1.1*(1-Math.exp(-s.t*2.4)); if(s.t>.9) shocks.splice(i,1); }
+
+  gl.useProgram(P1.p); gl.disable(gl.BLEND);
+  const put=(n,list,cap,a,b)=>{ const f=new Float32Array(cap*4); list.slice(0,cap).forEach((q,i)=>{ for(let j=0;j<4;j++) f[i*4+j]=q[a+j]; }); gl.uniform4fv(P1.u(n),f); };
+  put('uBA',beams,NB,0); put('uBB',beams,NB,4); put('uBC',beams,NB,8); put('uO',orbs,NO,0); put('uOC',orbs,NO,4);
+  put('uS',shocks.map(s=>[s.x,s.y,s.r,s.p*Math.max(0,1-s.t/.9)]),NS,0);
+  gl.uniform1i(P1.u('uNB'),Math.min(NB,beams.length)); gl.uniform1i(P1.u('uNO'),Math.min(NO,orbs.length)); gl.uniform1i(P1.u('uNS'),shocks.length);
+  gl.uniform2f(P1.u('uR'),W,H); gl.uniform1f(P1.u('uT'),(now*.001)%200); gl.uniform1f(P1.u('uDim'),dim); gl.uniform1f(P1.u('uFlash'),flash); gl.uniform1f(P1.u('uHas'),has);
+  gl.uniform4f(P1.u('uMap'),...map); const sk=shake*CFG.shake*W*.03; gl.uniform2f(P1.u('uShake'),rnd(-sk,sk),rnd(-sk,sk));
+  gl.bindBuffer(gl.ARRAY_BUFFER,quad); gl.enableVertexAttribArray(0); gl.bindAttribLocation(P1.p,0,'a');
+  const la=gl.getAttribLocation(P1.p,'a'); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la,2,gl.FLOAT,false,0,0); gl.drawArrays(gl.TRIANGLES,0,3);
+
+  let n=0;
+  for(let i=parts.length-1;i>=0;i--){ const p=parts[i]; p.life-=dt; if(p.life<=0){ parts.splice(i,1); continue; }
+    if(p.to){ const k=1-Math.exp(-dt/(p.life*.5+.01)); p.x+=(p.to[0]-p.x)*k; p.y+=(p.to[1]-p.y)*k; } else { p.x+=p.vx*dt; p.y+=p.vy*dt; p.vx*=1-dt*2; p.vy=p.vy*(1-dt*2)+H*.25*dt; }
+    pdata.set([p.x,p.y,Math.min(64,p.size),0,p.col[0],p.col[1],p.col[2],Math.min(1,p.life/p.max*1.6)],n*8); n++; }
+  if(n){ gl.useProgram(P2.p); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE); gl.uniform2f(P2.u('uR'),W,H); gl.bindBuffer(gl.ARRAY_BUFFER,pbuf); gl.bufferData(gl.ARRAY_BUFFER,pdata.subarray(0,n*8),gl.DYNAMIC_DRAW);
+    const a=gl.getAttribLocation(P2.p,'a'), c=gl.getAttribLocation(P2.p,'c'); gl.enableVertexAttribArray(a); gl.enableVertexAttribArray(c); gl.vertexAttribPointer(a,4,gl.FLOAT,false,32,0); gl.vertexAttribPointer(c,4,gl.FLOAT,false,32,16); gl.drawArrays(gl.POINTS,0,n); }
+}
+requestAnimationFrame(frame);
+
+// ===== 起動 =====
+let stream=null, busy=false, modelErr=false;
+const boot=()=>{ modelErr=false; $('load').textContent='手の認識データを読み込み中…（初回は約20MB）';
+  loadModel().then(l=>{ lmk=l; $('load').textContent='準備できました。'; }).catch(e=>{ console.error(e); modelErr=true; $('load').textContent='手の認識データを読み込めませんでした。通信環境を確認して、ページを開き直してください。'; if(running) fail('手の認識データを読み込めませんでした。通信環境を確認して、ページを開き直してください。'); }); };
+boot();
+function fail(t){ stop(); $('start').hidden=false; $('hud').hidden=true; $('err').hidden=false; $('err').textContent=t; }
+function stop(){ if(stream) stream.getTracks().forEach(t=>t.stop()); stream=null; running=false; hands=[]; shots.length=0; duo.ch=0; S.quiet(); }
+async function open(f){
+  if(busy) return; busy=true; S.init(); if(modelErr) boot();
+  try{
+    stop(); facing=f; $('err').hidden=true;
+    if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) throw {name:'NoAPI'};
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:f},width:{ideal:1280},height:{ideal:720}},audio:false});
+    cam.srcObject=stream; await cam.play(); lastVT=-1; running=true; $('start').hidden=true; $('hud').hidden=false;
+  }catch(e){
+    fail(e.name==='NotAllowedError'?'カメラが許可されていません。ブラウザの設定でカメラを許可してから、もう一度押してください。'
+      :e.name==='NoAPI'?'このアプリ内ではカメラを使えません。SafariかChromeで開いてください。'
+      :'カメラを起動できませんでした。ほかのアプリがカメラを使っていないか確認して、もう一度押してください。');
+  }finally{ busy=false; }
+}
+$('goFront').onclick=()=>open('user'); $('goBack').onclick=()=>open('environment');
+$('flip').onclick=()=>open(facing==='user'?'environment':'user');
+$('snd').onclick=()=>{ $('snd').textContent=S.toggle()?'音 オン':'音 オフ'; };
+document.addEventListener('visibilitychange',()=>{ if(document.hidden) S.quiet(); else if(running){ cam.play().catch(()=>{}); S.init(); } });
+if(new URLSearchParams(location.search).has('debug')) window.__ar={get hands(){return hands},duo,shots};
+</script>
+</body>
+</html>
