@@ -243,7 +243,7 @@ function tick2(t){
       if(at>=3.5) walkFired=false;
       if(!lieFired&&at>=3.5&&at<4.4){ lieFired=true; SFX.playBuf('lie',0.5); }
       if(at<3.0) lieFired=false;
-      if(!goneFired&&at>=GONE_AT&&at<GONE_AT+1.0){ goneFired=true; SFX.loadBuf('gone','gone.mp3'); SFX.playBuf('gone',0.42); }
+      if(!goneFired&&at>=GONE_AT&&at<GONE_AT+1.0){ goneFired=true; SFX.loadBuf('gone','gone.mp3'); SFX.playBuf('gone',0.3); }
       if(at<GONE_AT-1) goneFired=false;
       if(at<LAND_AT-1) landFired=false;
       if(at<WIN_AT-1) winFired=false;
@@ -439,7 +439,7 @@ async function scan(){
     if(lastKind==='枠+'){ lastRefAt=now; nRef++; } else if(lastKind==='枠'){ nRough++; }
     if(P&&lastKind==='枠'&&now-lastRefAt<800){ P=null; nSkip++; }          // 精度の低い結果は、直前に精度の高い結果があれば使わない
     scanMs=scanMs*0.9+(performance.now()-t0)*0.1;
-    if(DEBUG) dbg.textContent='v32 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
+    if(DEBUG) dbg.textContent='v33 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
