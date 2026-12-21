@@ -238,7 +238,7 @@ function tick2(t){
         const sh=Math.round((1-v)*28);        // 0=ギザギザあり、28=画面の下へ逃がして見えなくする
         if(sh!==edgeSh){ edgeSh=sh; m.style.webkitMaskPosition=m.style.maskPosition='top, left bottom '+(-sh)+'px'; } } }
     if(at!==null){
-      if(!winFired&&at>=WIN_AT&&at<WIN_AT+1.5){ winFired=true; if(SFX.hasBuf('win')) SFX.playBuf('win',1); else SFX.play('win',WIN_SOUND-1); bgm.volume=0.18; setTimeout(()=>{ bgm.volume=0.45; },4500); }
+      if(!winFired&&at>=WIN_AT&&at<WIN_AT+1.5){ winFired=true; if(SFX.hasBuf('win')) SFX.playBuf('win',0.7); else SFX.play('win',WIN_SOUND-1); bgm.volume=0.18; setTimeout(()=>{ bgm.volume=0.45; },4500); }
       if(!landFired&&at>=LAND_AT&&at<LAND_AT+1.0){ landFired=true; SFX.loadBuf('crash','crash.mp3'); SFX.playBuf('crash',1.3); }
       if(!walkFired&&at>=0.02&&at<0.6){ walkFired=true; SFX.playBuf('walk',0.3); }
       if(at>=3.5) walkFired=false;
@@ -447,7 +447,7 @@ async function scan(){
     if(lastKind==='枠+'){ lastRefAt=now; nRef++; } else if(lastKind==='枠'){ nRough++; }
     if(P&&lastKind==='枠'&&now-lastRefAt<800){ P=null; nSkip++; }          // 精度の低い結果は、直前に精度の高い結果があれば使わない
     scanMs=scanMs*0.9+(performance.now()-t0)*0.1;
-    if(DEBUG) dbg.textContent='v34 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+' 縁'+cardInfo+mediaInfo();
+    if(DEBUG) dbg.textContent='v35 '+vw+'x'+vh+(P?' '+lastKind+' OK m='+lastMatch.toFixed(2):' 見つからず')+' '+Math.round(now-t0)+'ms avg'+Math.round(scanMs)+' 精'+nRef+'/粗'+nRough+'/略'+nSkip+' 縁'+cardInfo+mediaInfo();
     if(P){
       const sw=innerWidth, sh=innerHeight, k=Math.max(sw/vw,sh/vh), ox=(sw-vw*k)/2, oy=(sh-vh*k)/2;
       const S=P.map(q=>({x:q.x*k+ox,y:q.y*k+oy}));
