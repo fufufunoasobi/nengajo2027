@@ -163,5 +163,6 @@
     if(!ctx||!bufs[name]) return;
     try{ var s=ctx.createBufferSource(); s.buffer=bufs[name]; var g=ctx.createGain(); g.gain.value=vol||1; s.connect(g); g.connect(ctx.destination); s.start(0); }catch(e){}
   }
-  window.SFX={setMuted:setMuted,loadBuf:loadBuf,playBuf:playBuf,names:NAMES,unlock:unlock,play:play,render:render,isUnlocked:function(){return unlocked;}};
+  function hasBuf(n){ return !!bufs[n]; }
+  window.SFX={hasBuf:hasBuf,setMuted:setMuted,loadBuf:loadBuf,playBuf:playBuf,names:NAMES,unlock:unlock,play:play,render:render,isUnlocked:function(){return unlocked;}};
 })();
