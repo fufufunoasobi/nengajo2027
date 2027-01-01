@@ -46,12 +46,13 @@
   <div id="poses">
     <div class="pose" data-p="eye" style="--c:#ff4a4a"><b>😐</b><i>口を閉じる → 目からレーザー</i></div>
     <div class="pose" data-p="mouth" style="--c:#4ac8ff"><b>😮</b><i>口を開ける → 口からビーム</i></div>
+    <div class="pose" data-p="nose" style="--c:#4dff6a"><b>😑</b><i>目と口を閉じる → 鼻と耳から</i></div>
   </div>
 </div>
 
 <div id="start"><div>
   <h1>目から、<br>口から、<br>ビーム。</h1>
-  <p>口を閉じていると目からレーザー、口を大きく開けると口からビームが出ます。顔を向けた方へ飛びます。</p>
+  <p>口を閉じていると目からレーザー、口を大きく開けると口からビーム、目と口を両方閉じると鼻と耳からビームが出ます。顔を向けた方へ飛びます。</p>
   <button class="go main" id="goFront">自分を映す（インカメラ）</button>
   <button class="go" id="goBack">前を映す（外カメラ）</button>
   <div id="err" hidden></div>
@@ -64,11 +65,12 @@
 const CFG = {
   eyeWidth: 0.045,      // 目のレーザーの太さ（顔の幅に対する割合）
   mouthWidth: 0.16,     // 口のビームの太さ
+  closeTime: 0.25,      // 目をこの秒数つぶすと鼻と耳に切り替わる（まばたきでは切り替わらない）
   swing: 1.8,           // 首を振ったときのビームの動きの大きさ
   dark: 0.45,           // ビーム中の背景の暗さ 0〜1
   shake: 1,             // 画面のゆれ 0〜1
 };
-const COL = { eye:[1,.08,.06], mouth:[.15,.6,1] };
+const COL = { eye:[1,.08,.06], mouth:[.15,.6,1], nose:[.15,1,.35], ear:[1,.8,.05] };
 const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task';
 
@@ -83,7 +85,7 @@ const V = {
 };
 
 // ===== 描画（WebGL） =====
-const NB=6, NO=8, NS=4, NP=420;
+const NB=14, NO=20, NS=4, NP=420;
 const gl = cvs.getContext('webgl',{alpha:false,antialias:false,powerPreference:'high-performance'});
 const FS = `
 precision highp float;
@@ -205,7 +207,7 @@ const S=(()=>{
 // ===== 顔の読み取り =====
 let lmk=null, facing='user', running=false, lastVT=-1, map=[1,1,0,0], faces=[], fid=0, detT=0, gap=60;
 const shots=[], parts=[], shocks=[]; let flash=0, shake=0, dim=0;
-const FORCE=new URLSearchParams(location.search).get('mouth');   // 確認用 ?mouth=open / close
+const FORCE=new URLSearchParams(location.search).get('mouth'), FORCE_E=new URLSearchParams(location.search).get('eyes');   // 確認用 ?mouth=open / close
 async function loadModel(){
   const { FilesetResolver, FaceLandmarker } = await import(MP+'/vision_bundle.mjs');
   const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
@@ -231,14 +233,16 @@ function readFaces(res,now){
     const f=M?V.norm([M[8],M[9],M[10]]):[0,0,1];                       // 顔の正面の向き
     const open=cat.length?g('jawOpen'):clamp(D(13,14)/(D(61,291)||1)*1.6,0,1);
     seen.push({s,size:Math.max(D(234,454),8),c:s[1],f:[f[0]*mir,-f[1],f[2]],open,
-      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2]});
+      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2],nose:s[4],ears:[s[234],s[454]]});
   });
   const free=faces.filter(h=>now-h.seen<Math.max(500,gap*4));
   for(const o of seen){
     let b=null,bd=1e9; for(const h of free){ const d=Math.hypot(h.t.c[0]-o.c[0],h.t.c[1]-o.c[1]); if(d<bd&&d<o.size*1.5){ bd=d; b=h; } }
-    if(b) free.splice(free.indexOf(b),1); else { b={id:++fid,mouth:false,sm:null,beams:[{k:0},{k:0},{k:0}],seed:Math.random()*50}; faces.push(b); }
+    if(b) free.splice(free.indexOf(b),1); else { b={id:++fid,mouth:false,sm:null,beams:[0,1,2,3,4,5].map(()=>({k:0})),eyesShut:false,eT:0,seed:Math.random()*50}; faces.push(b); }
     b.t=o; b.seen=now;
     const op=FORCE?FORCE==='open':b.mouth?o.open>.18:o.open>.32;        // 開け閉めの境目に少し幅をもたせてチラつきを防ぐ
+    const bl=FORCE_E?(FORCE_E==='closed'?1:0):Math.min(o.blink[0],o.blink[1]), sh=b.eyesShut?bl>.3:bl>.45;
+    if(sh!==b.eyesShut){ if(!b.eT) b.eT=now; if(now-b.eT>(sh?CFG.closeTime*1000:80)){ b.eyesShut=sh; b.eT=0; } } else b.eT=0;
     if(op!==b.mouth){ if(!b.cT) b.cT=now; if(now-b.cT>60){ b.mouth=op; b.cT=0; } } else b.cT=0;
   }
 }
@@ -255,20 +259,24 @@ function stepFaces(dt,now,beams,orbs,active){
   let hum=0,big=0;
   for(const h of faces){
     const t=h.t, live=now-h.seen<Math.max(220,gap*2.5), a=1-Math.exp(-dt/.03), b=1-Math.exp(-dt/.08);
-    if(!h.sm) h.sm={eyes:t.eyes.map(e=>[...e]),mouth:[...t.mouth],f:[...t.f],size:t.size,blink:[0,0]};
-    const m=h.sm; m.eyes=m.eyes.map((e,i)=>mixV(e,t.eyes[i],a)); m.mouth=mixV(m.mouth,t.mouth,a); m.f=V.norm(mixV(m.f,t.f,b)); m.size+=(t.size-m.size)*b; m.blink=mixV(m.blink,t.blink,a);
+    if(!h.sm) h.sm={eyes:t.eyes.map(e=>[...e]),ears:t.ears.map(e=>[...e]),nose:[...t.nose],mouth:[...t.mouth],f:[...t.f],size:t.size,blink:[0,0]};
+    const m=h.sm; m.eyes=m.eyes.map((e,i)=>mixV(e,t.eyes[i],a)); m.mouth=mixV(m.mouth,t.mouth,a); m.nose=mixV(m.nose,t.nose,a); m.ears=m.ears.map((e,i)=>mixV(e,t.ears[i],a)); m.f=V.norm(mixV(m.f,t.f,b)); m.size+=(t.size-m.size)*b; m.blink=mixV(m.blink,t.blink,a);
     const d=aim(m.f), want=[];
     if(live&&h.mouth) want[2]=['mouth',m.mouth,m.size*CFG.mouthWidth,COL.mouth];
-    if(live&&!h.mouth) for(let i=0;i<2;i++) if(m.blink[i]<.5) want[i]=['eye',m.eyes[i],m.size*CFG.eyeWidth,COL.eye];   // まばたき中の目は止める
-    for(let i=0;i<3;i++){
+    if(live&&!h.mouth&&h.eyesShut){                                   // 目も口も閉じている → 鼻と耳
+      want[3]=['nose',m.nose,m.size*CFG.eyeWidth*1.4,COL.nose];
+      m.ears.forEach((e,i)=>{ const sx=Math.sign(e[0]-m.nose[0])||(i?1:-1); want[4+i]=['ear',e,m.size*CFG.eyeWidth*1.2,COL.ear,V.norm([sx,d[1]*.4,-.25])]; });
+    }
+    else if(live&&!h.mouth) for(let i=0;i<2;i++) if(m.blink[i]<.5) want[i]=['eye',m.eyes[i],m.size*CFG.eyeWidth,COL.eye];   // まばたき中の目は止める
+    for(let i=0;i<6;i++){
       const bm=h.beams[i], q=want[i];
-      if(q){ if(bm.k<.02){ if(i===2){ S.fire(.7); shake=Math.max(shake,.45); flash=Math.max(flash,.2); burst(q[1][0],q[1][1],40,W*.8,W*.02+6,q[3]); } else if(i===0||!want[0]) S.fire(.2); }
+      if(q){ if(bm.k<.02){ if(i===2){ S.fire(.7); shake=Math.max(shake,.45); flash=Math.max(flash,.2); burst(q[1][0],q[1][1],40,W*.8,W*.02+6,q[3]); } else if(i===0||i===3||(i===1&&!want[0])) S.fire(.2); }
         bm.q=q; bm.k=Math.min(1,bm.k+dt/(i===2?.18:.08)); } else bm.k=Math.max(0,bm.k-dt/.12);
       if(bm.k<=0||!bm.q) continue;
-      const [name,p,w,col]=bm.q, e=beamEnd(p,d), fl=bm.k*(.92+.08*Math.sin(now*.05+i)), ww=w*(.3+.7*bm.k);
+      const [name,p,w,col,dd]=bm.q, e=beamEnd(p,dd||d), fl=bm.k*(.92+.08*Math.sin(now*.05+i)), ww=w*(.3+.7*bm.k);
       beams.push([p[0],p[1],e[0],e[1],ww,ww*e[2]*(i===2?1.3:1),fl,0,...col,h.seed+i*7]);
       orbs.push([p[0],p[1],w*(i===2?1.1:1.8),fl*.85,...col,h.seed+i]);
-      if(q) active.add(name);
+      if(q) active.add(name==='ear'?'nose':name);
       if(i===2){ big=Math.max(big,bm.k); if(bm.k>.9) shake=Math.max(shake,.12); } else hum=Math.max(hum,bm.k);
       if(e[2]<.9&&e[0]>0&&e[0]<W&&e[1]>0&&e[1]<H){ orbs.push([e[0],e[1],Math.max(ww*1.5,W*.02),fl,...col,5]); if(Math.random()<dt*50) burst(e[0],e[1],2,W*.5,W*.014+4,col); }
       if(Math.random()<dt*(i===2?80:30)){ const u=Math.random()*.5; spark(p[0]+(e[0]-p[0])*u,p[1]+(e[1]-p[1])*u,rnd(-1,1)*W*.12,rnd(-1,1)*W*.12,ww*.6+3,col,rnd(.2,.5)); }
