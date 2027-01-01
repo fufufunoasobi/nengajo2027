@@ -66,6 +66,7 @@ const CFG = {
   eyeWidth: 0.045,      // 目のレーザーの太さ（顔の幅に対する割合）
   mouthWidth: 0.16,     // 口のビームの太さ
   closeTime: 0.25,      // 目をこの秒数つぶすと鼻と耳に切り替わる（まばたきでは切り替わらない）
+  minZoom: 0.15,         // 拡大の上限（小さいほど遠くの顔まで拾う）
   swing: 1.8,           // 首を振ったときのビームの動きの大きさ
   dark: 0.45,           // ビーム中の背景の暗さ 0〜1
   shake: 1,             // 画面のゆれ 0〜1
@@ -212,7 +213,7 @@ async function loadModel(){
   const { FilesetResolver, FaceLandmarker } = await import(MP+'/vision_bundle.mjs');
   const fs=await FilesetResolver.forVisionTasks(MP+'/wasm');
   const mk=d=>FaceLandmarker.createFromOptions(fs,{baseOptions:{modelAssetPath:MODEL,delegate:d},runningMode:'VIDEO',numFaces:3,
-    outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.4,minFacePresenceConfidence:.4,minTrackingConfidence:.4});
+    outputFaceBlendshapes:true,outputFacialTransformationMatrixes:true,minFaceDetectionConfidence:.3,minFacePresenceConfidence:.3,minTrackingConfidence:.3});
   if(new URLSearchParams(location.search).has('cpu')) return mk('CPU');
   try{ return await mk('GPU'); }catch(e){ return await mk('CPU'); }
 }
@@ -223,23 +224,52 @@ function videoMap(){
 }
 const toScr=l=>[(l.x-map[2])/map[0]*W,(l.y-map[3])/map[1]*H];
 const mixV=(a,b,k)=>a.map((v,i)=>v+(b[i]-v)*k);
+// ---- 遠くの顔対策: カメラ映像の一部を切り出して拡大してから認識にかける ----
+const dc=document.createElement('canvas'), dcx=dc.getContext('2d');
+let R=null, scanI=0, crop=null, SCAN=[], scanKey='';
+// 認識は正方形の画像で行うので、切り出しも正方形にする（横長のままだと顔が小さくなる）
+function makeScan(vw,vh){ const m=Math.min(vw,vh), L=[null];
+  for(const z of [.7,.45,.3,.2]){ const sd=m*z, nx=Math.ceil(vw/sd*1.15), ny=Math.ceil(vh/sd*1.15), g=[];
+    for(let j=0;j<ny;j++) for(let i=0;i<nx;i++) g.push({x:(vw-sd)*(nx>1?i/(nx-1):.5),y:(vh-sd)*(ny>1?j/(ny-1):.5),w:sd,h:sd});
+    g.sort((a,b)=>Math.hypot(a.x+sd/2-vw/2,a.y+sd/2-vh/2)-Math.hypot(b.x+sd/2-vw/2,b.y+sd/2-vh/2)); L.push(...g,null); }   // 真ん中から先にさがす
+  return L; }
+function pickCrop(vw,vh,now){
+  const live=faces.filter(h=>now-h.seen<700&&h.vb), m=Math.min(vw,vh); let T;
+  if(live.length){      // 顔が見えている: 顔のまわりだけを拡大。顔が切り出しの1/4くらいの大きさになるように
+    let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9,fw=0; live.forEach(h=>{ const b=h.vb; x0=Math.min(x0,b[0]); y0=Math.min(y0,b[1]); x1=Math.max(x1,b[2]); y1=Math.max(y1,b[3]); fw=Math.max(fw,b[2]-b[0]); });
+    const sd=Math.max(x1-x0+fw*3,y1-y0+fw*3,m*CFG.minZoom);
+    T= sd>m*.85 ? null : {x:(x0+x1)/2-sd/2,y:(y0+y1)/2-sd/2,w:sd,h:sd};
+  } else {              // 見えていない: 全体 → 少し拡大 → もっと拡大 と、画面をすみずみまで順番にさがす
+    const k=vw+'x'+vh; if(k!==scanKey){ scanKey=k; SCAN=makeScan(vw,vh); scanI=0; }
+    T=SCAN[scanI++%SCAN.length]; if(T) T={...T};
+  }
+  if(!T){ R=null; return {x:0,y:0,w:vw,h:vh}; }
+  if(R&&live.length){ const k=.35; T={x:R.x+(T.x-R.x)*k,y:R.y+(T.y-R.y)*k,w:R.w+(T.w-R.w)*k}; T.h=T.w; }
+  T.x=clamp(T.x,0,Math.max(0,vw-T.w)); T.y=clamp(T.y,0,Math.max(0,vh-T.h)); R=T; return T;
+}
+function detect(now){
+  const vw=cam.videoWidth, vh=cam.videoHeight; const C=pickCrop(vw,vh,now);
+  if(C.w>=vw-1&&C.h>=vh-1){ crop={x:0,y:0,w:vw,h:vh,vw,vh}; return lmk.detectForVideo(cam,now); }
+  const sc=Math.min(1,640/C.w); dc.width=Math.round(C.w*sc); dc.height=Math.round(C.h*sc);
+  dcx.drawImage(cam,C.x,C.y,C.w,C.h,0,0,dc.width,dc.height); crop={...C,vw,vh}; return lmk.detectForVideo(dc,now);
+}
 function readFaces(res,now){
   if(detT) gap+=(clamp(now-detT,10,600)-gap)*.2; detT=now;
   const mir=facing==='user'?-1:1, seen=[];
   (res.faceLandmarks||[]).forEach((lm,i)=>{
-    const s=lm.map(toScr), D=(a,b)=>Math.hypot(s[a][0]-s[b][0],s[a][1]-s[b][1]);
+    const vl=lm.map(l=>({x:(crop.x+l.x*crop.w)/crop.vw,y:(crop.y+l.y*crop.h)/crop.vh})), s=vl.map(toScr), D=(a,b)=>Math.hypot(s[a][0]-s[b][0],s[a][1]-s[b][1]);
     const cat=((res.faceBlendshapes||[])[i]||{}).categories||[], g=n=>(cat.find(c=>c.categoryName===n)||{score:0}).score;
     const M=((res.facialTransformationMatrixes||[])[i]||{}).data;
     const f=M?V.norm([M[8],M[9],M[10]]):[0,0,1];                       // 顔の正面の向き
     const open=cat.length?g('jawOpen'):clamp(D(13,14)/(D(61,291)||1)*1.6,0,1);
     seen.push({s,size:Math.max(D(234,454),8),c:s[1],f:[f[0]*mir,-f[1],f[2]],open,
-      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2],nose:[0,1].map(k=>[(s[k?327:98][0]*.55+s[2][0]*.45),(s[k?327:98][1]*.55+s[2][1]*.45)]),down:V.norm([s[152][0]-s[168][0],s[152][1]-s[168][1],0]),ears:[s[234],s[454]]});
+      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],vb:(()=>{ let a=1e9,b=1e9,c=-1e9,d=-1e9; vl.forEach(q=>{ a=Math.min(a,q.x); b=Math.min(b,q.y); c=Math.max(c,q.x); d=Math.max(d,q.y); }); return [a*crop.vw,b*crop.vh,c*crop.vw,d*crop.vh]; })(),mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2],nose:[0,1].map(k=>[(s[k?327:98][0]*.55+s[2][0]*.45),(s[k?327:98][1]*.55+s[2][1]*.45)]),down:V.norm([s[152][0]-s[168][0],s[152][1]-s[168][1],0]),ears:[s[234],s[454]]});
   });
   const free=faces.filter(h=>now-h.seen<Math.max(500,gap*4));
   for(const o of seen){
     let b=null,bd=1e9; for(const h of free){ const d=Math.hypot(h.t.c[0]-o.c[0],h.t.c[1]-o.c[1]); if(d<bd&&d<o.size*1.5){ bd=d; b=h; } }
     if(b) free.splice(free.indexOf(b),1); else { b={id:++fid,mouth:false,sm:null,beams:[0,1,2,3,4,5,6].map(()=>({k:0})),eyesShut:false,eT:0,seed:Math.random()*50}; faces.push(b); }
-    b.t=o; b.seen=now;
+    b.t=o; b.seen=now; b.vb=o.vb;
     const op=FORCE?FORCE==='open':b.mouth?o.open>.18:o.open>.32;        // 開け閉めの境目に少し幅をもたせてチラつきを防ぐ
     const bl=FORCE_E?(FORCE_E==='closed'?1:0):Math.min(o.blink[0],o.blink[1]), sh=b.eyesShut?bl>.3:bl>.45;
     if(sh!==b.eyesShut){ if(!b.eT) b.eT=now; if(now-b.eT>(sh?CFG.closeTime*1000:80)){ b.eyesShut=sh; b.eT=0; } } else b.eT=0;
@@ -273,7 +303,7 @@ function stepFaces(dt,now,beams,orbs,active){
       if(q){ if(bm.k<.02){ if(i===2){ S.fire(.7); shake=Math.max(shake,.45); flash=Math.max(flash,.2); burst(q[1][0],q[1][1],40,W*.8,W*.02+6,q[3]); } else if(i===0||i===3||(i===1&&!want[0])) S.fire(.2); }
         bm.q=q; bm.k=Math.min(1,bm.k+dt/(i===2?.18:.08)); } else bm.k=Math.max(0,bm.k-dt/.12);
       if(bm.k<=0||!bm.q) continue;
-      const [name,p,w,col,dd]=bm.q, e=beamEnd(p,dd||d), fl=bm.k*(.92+.08*Math.sin(now*.05+i)), ww=w*(.3+.7*bm.k);
+      const [name,p,w0,col,dd]=bm.q, w=Math.max(w0,Math.min(W,H)*(i===2?.03:.009)), e=beamEnd(p,dd||d), fl=bm.k*(.92+.08*Math.sin(now*.05+i)), ww=w*(.3+.7*bm.k);
       beams.push([p[0],p[1],e[0],e[1],ww,ww*e[2]*(i===2?1.3:1),fl,0,...col,h.seed+i*7]);
       orbs.push([p[0],p[1],w*(i===2?1.1:1.8),fl*.85,...col,h.seed+i]);
       if(q) active.add(name==='ear'?'nose':name);
@@ -300,7 +330,7 @@ function frame(now){
   const beams=[],orbs=[],active=new Set(); let has=0;
   if(running&&cam.readyState>=2){
     has=1; videoMap(); gl.bindTexture(gl.TEXTURE_2D,tex); gl.texImage2D(gl.TEXTURE_2D,0,gl.RGB,gl.RGB,gl.UNSIGNED_BYTE,cam);
-    if(lmk&&cam.currentTime!==lastVT){ lastVT=cam.currentTime; try{ readFaces(lmk.detectForVideo(cam,now),now); }catch(e){ console.error(e); } }
+    if(lmk&&cam.currentTime!==lastVT){ lastVT=cam.currentTime; try{ readFaces(detect(now),now); }catch(e){ console.error(e); } }
     stepFaces(dt,now,beams,orbs,active);
     say(!lmk?'顔の認識を準備中…':faces.length?'':'顔をカメラに映してください');
     document.querySelectorAll('.pose').forEach(e=>e.classList.toggle('on',active.has(e.dataset.p)));
@@ -340,7 +370,7 @@ async function open(f){
   try{
     stop(); facing=f; $('err').hidden=true;
     if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia) throw {name:'NoAPI'};
-    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:f},width:{ideal:1280},height:{ideal:720}},audio:false});
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:f},width:{ideal:1920},height:{ideal:1080}},audio:false});
     cam.srcObject=stream; await cam.play(); lastVT=-1; running=true; $('start').hidden=true; $('hud').hidden=false;
   }catch(e){
     fail(e.name==='NotAllowedError'?'カメラが許可されていません。ブラウザの設定でカメラを許可してから、もう一度押してください。'
@@ -352,7 +382,7 @@ $('goFront').onclick=()=>open('user'); $('goBack').onclick=()=>open('environment
 $('flip').onclick=()=>open(facing==='user'?'environment':'user');
 $('snd').onclick=()=>{ $('snd').textContent=S.toggle()?'音 オン':'音 オフ'; };
 document.addEventListener('visibilitychange',()=>{ if(document.hidden) S.quiet(); else if(running){ cam.play().catch(()=>{}); S.init(); } });
-if(new URLSearchParams(location.search).has('debug')) window.__ar={get faces(){return faces}};
+if(new URLSearchParams(location.search).has('debug')) window.__ar={get faces(){return faces},get scan(){return scanI},get R(){return R},get gap(){return gap}};
 </script>
 </body>
 </html>
