@@ -233,12 +233,12 @@ function readFaces(res,now){
     const f=M?V.norm([M[8],M[9],M[10]]):[0,0,1];                       // 顔の正面の向き
     const open=cat.length?g('jawOpen'):clamp(D(13,14)/(D(61,291)||1)*1.6,0,1);
     seen.push({s,size:Math.max(D(234,454),8),c:s[1],f:[f[0]*mir,-f[1],f[2]],open,
-      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2],nose:s[4],ears:[s[234],s[454]]});
+      eyes:[s[468]||s[159],s[473]||s[386]],blink:[g('eyeBlinkRight'),g('eyeBlinkLeft')],mouth:[(s[13][0]+s[14][0])/2,(s[13][1]+s[14][1])/2],nose:[0,1].map(k=>[(s[k?327:98][0]*.55+s[2][0]*.45),(s[k?327:98][1]*.55+s[2][1]*.45)]),down:V.norm([s[152][0]-s[168][0],s[152][1]-s[168][1],0]),ears:[s[234],s[454]]});
   });
   const free=faces.filter(h=>now-h.seen<Math.max(500,gap*4));
   for(const o of seen){
     let b=null,bd=1e9; for(const h of free){ const d=Math.hypot(h.t.c[0]-o.c[0],h.t.c[1]-o.c[1]); if(d<bd&&d<o.size*1.5){ bd=d; b=h; } }
-    if(b) free.splice(free.indexOf(b),1); else { b={id:++fid,mouth:false,sm:null,beams:[0,1,2,3,4,5].map(()=>({k:0})),eyesShut:false,eT:0,seed:Math.random()*50}; faces.push(b); }
+    if(b) free.splice(free.indexOf(b),1); else { b={id:++fid,mouth:false,sm:null,beams:[0,1,2,3,4,5,6].map(()=>({k:0})),eyesShut:false,eT:0,seed:Math.random()*50}; faces.push(b); }
     b.t=o; b.seen=now;
     const op=FORCE?FORCE==='open':b.mouth?o.open>.18:o.open>.32;        // 開け閉めの境目に少し幅をもたせてチラつきを防ぐ
     const bl=FORCE_E?(FORCE_E==='closed'?1:0):Math.min(o.blink[0],o.blink[1]), sh=b.eyesShut?bl>.3:bl>.45;
@@ -259,16 +259,16 @@ function stepFaces(dt,now,beams,orbs,active){
   let hum=0,big=0;
   for(const h of faces){
     const t=h.t, live=now-h.seen<Math.max(220,gap*2.5), a=1-Math.exp(-dt/.03), b=1-Math.exp(-dt/.08);
-    if(!h.sm) h.sm={eyes:t.eyes.map(e=>[...e]),ears:t.ears.map(e=>[...e]),nose:[...t.nose],mouth:[...t.mouth],f:[...t.f],size:t.size,blink:[0,0]};
-    const m=h.sm; m.eyes=m.eyes.map((e,i)=>mixV(e,t.eyes[i],a)); m.mouth=mixV(m.mouth,t.mouth,a); m.nose=mixV(m.nose,t.nose,a); m.ears=m.ears.map((e,i)=>mixV(e,t.ears[i],a)); m.f=V.norm(mixV(m.f,t.f,b)); m.size+=(t.size-m.size)*b; m.blink=mixV(m.blink,t.blink,a);
+    if(!h.sm) h.sm={eyes:t.eyes.map(e=>[...e]),ears:t.ears.map(e=>[...e]),nose:t.nose.map(e=>[...e]),down:[...t.down],mouth:[...t.mouth],f:[...t.f],size:t.size,blink:[0,0]};
+    const m=h.sm; m.eyes=m.eyes.map((e,i)=>mixV(e,t.eyes[i],a)); m.mouth=mixV(m.mouth,t.mouth,a); m.nose=m.nose.map((e,i)=>mixV(e,t.nose[i],a)); m.down=V.norm(mixV(m.down,t.down,b)); m.ears=m.ears.map((e,i)=>mixV(e,t.ears[i],a)); m.f=V.norm(mixV(m.f,t.f,b)); m.size+=(t.size-m.size)*b; m.blink=mixV(m.blink,t.blink,a);
     const d=aim(m.f), want=[];
     if(live&&h.mouth) want[2]=['mouth',m.mouth,m.size*CFG.mouthWidth,COL.mouth];
     if(live&&!h.mouth&&h.eyesShut){                                   // 目も口も閉じている → 鼻と耳
-      want[3]=['nose',m.nose,m.size*CFG.eyeWidth*1.4,COL.nose];
-      m.ears.forEach((e,i)=>{ const sx=Math.sign(e[0]-m.nose[0])||(i?1:-1); want[4+i]=['ear',e,m.size*CFG.eyeWidth*1.2,COL.ear,V.norm([sx,d[1]*.4,-.25])]; });
+      m.nose.forEach((q,i)=>{ want[i?6:3]=['nose',q,m.size*CFG.eyeWidth*.8,COL.nose,V.norm([m.down[0],m.down[1],-.12])]; });   // 鼻の穴から真下へ
+      m.ears.forEach((e,i)=>{ const sx=Math.sign(e[0]-(m.nose[0][0]+m.nose[1][0])/2)||(i?1:-1); want[4+i]=['ear',e,m.size*CFG.eyeWidth*1.2,COL.ear,V.norm([sx,d[1]*.4,-.25])]; });
     }
     else if(live&&!h.mouth) for(let i=0;i<2;i++) if(m.blink[i]<.5) want[i]=['eye',m.eyes[i],m.size*CFG.eyeWidth,COL.eye];   // まばたき中の目は止める
-    for(let i=0;i<6;i++){
+    for(let i=0;i<7;i++){
       const bm=h.beams[i], q=want[i];
       if(q){ if(bm.k<.02){ if(i===2){ S.fire(.7); shake=Math.max(shake,.45); flash=Math.max(flash,.2); burst(q[1][0],q[1][1],40,W*.8,W*.02+6,q[3]); } else if(i===0||i===3||(i===1&&!want[0])) S.fire(.2); }
         bm.q=q; bm.k=Math.min(1,bm.k+dt/(i===2?.18:.08)); } else bm.k=Math.max(0,bm.k-dt/.12);
